@@ -1,4 +1,4 @@
-import type { PiiFinding } from '../../shared/types.ts';
+import type { PiiFinding, Segment } from '../../shared/types.ts';
 
 const PATTERNS: { kind: PiiFinding['kind']; re: RegExp; validate?: (s: string) => boolean }[] = [
   { kind: 'email', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
@@ -46,4 +46,13 @@ export function redactPii(text: string, findings: PiiFinding[]): string {
   let out = text;
   for (const f of findings) out = out.split(f.value).join(`[${f.kind.toUpperCase()} REDACTED]`);
   return out;
+}
+
+export function redactPiiInSegments(segments: Segment[], findings: PiiFinding[]): Segment[] {
+  if (!findings.length) return segments.map((s) => ({ ...s }));
+  return segments.map((s) => ({ ...s, text: redactPii(s.text, findings) }));
+}
+
+export function sanitizedPiiFindings(findings: PiiFinding[]): PiiFinding[] {
+  return findings.map((f) => ({ ...f, value: `[${f.kind.toUpperCase()} REDACTED]` }));
 }

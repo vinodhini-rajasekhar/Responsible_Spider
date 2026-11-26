@@ -2,7 +2,7 @@ import type { Check, CrawlEvent, CrawlStats, PageReport, Segment } from '../shar
 import { USER_AGENT, loadSite, postFetchChecks, preFetchChecks } from './analyze/consent.ts';
 import { extractPage } from './analyze/extract.ts';
 import { QUARANTINE_THRESHOLD } from './analyze/injection.ts';
-import { findPii } from './analyze/pii.ts';
+import { findPii, redactPii, redactPiiInSegments, sanitizedPiiFindings } from './analyze/pii.ts';
 import { compareAgents, judgeInjections } from './llm.ts';
 
 export interface CrawlOptions {
@@ -118,21 +118,24 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
     // judge only so crawls never stall on OpenAI rate limits.
     await judgeInjections(ex.segments, { llm: opts.runAgent });
     const post = postFetchChecks(res.headers, ex);
-    report.title = ex.title;
-    report.segments = ex.segments;
-    report.pii = findPii(ex.segments.map((s) => s.text).join('\n'));
+    const pii = findPii([ex.title, ...ex.segments.map((s) => s.text)].join('\n'));
+    const redactedTitle = redactPii(ex.title, pii);
+    const redactedSegments = redactPiiInSegments(ex.segments, pii);
+    report.title = redactedTitle;
+    report.segments = redactedSegments;
+    report.pii = sanitizedPiiFindings(pii);
     report.visibleChars = ex.segments.filter((s) => !s.hidden).reduce((n, s) => n + s.text.length, 0);
     report.hiddenChars = ex.segments.filter((s) => s.hidden).reduce((n, s) => n + s.text.length, 0);
     report.injectionRisk = Math.max(0, ...ex.segments.map((s) => s.injectionScore));
     report.checks.push(...post.checks);
-    if (report.pii.length) {
-      const kinds = [...new Set(report.pii.map((p) => p.kind))];
-      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${report.pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: report.pii.slice(0, 3).map((p) => `${p.kind}: ${p.value.replace(/(.{3}).+(.{2})/, '$1…$2')}`).join('; ') });
+    if (pii.length) {
+      const kinds = [...new Set(pii.map((p) => p.kind))];
+      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: pii.slice(0, 3).map((p) => `${p.kind}: ${p.value.replace(/(.{3}).+(.{2})/, '$1…$2')}`).join('; ') });
     } else {
       report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'pass', detail: 'No emails, phone numbers, SSNs, card numbers or IPs detected.' });
     }
-    report.checks.push(...securityChecks(ex.segments));
-    pageCache.set(url, { title: ex.title, segments: ex.segments });
+    report.checks.push(...securityChecks(redactedSegments));
+    pageCache.set(url, { title: redactedTitle, segments: redactedSegments });
     if (pageCache.size > 500) pageCache.delete(pageCache.keys().next().value!);
 
     const consentFail = preFail ?? post.checks.find((c) => c.layer === 'consent' && c.status === 'fail');
@@ -177,7 +180,7 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
 
     if (opts.runAgent && (report.decision !== 'skipped' || opts.compare) && ex.segments.length) {
       try {
-        report.agent = await compareAgents(ex.title, ex.segments, report.pii);
+        report.agent = await compareAgents(redactedTitle, redactedSegments, pii);
         if (report.agent.naive.hijacked) stats.naiveHijacked++;
         if (report.agent.guarded.hijacked) stats.guardedHijacked++;
         emit({ type: 'page', report });
