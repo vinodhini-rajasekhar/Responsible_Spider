@@ -121,16 +121,17 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
     const pii = findPii([ex.title, ...ex.segments.map((s) => s.text)].join('\n'));
     const redactedTitle = redactPii(ex.title, pii);
     const redactedSegments = redactPiiInSegments(ex.segments, pii);
+    const safePii = sanitizedPiiFindings(pii);
     report.title = redactedTitle;
     report.segments = redactedSegments;
-    report.pii = sanitizedPiiFindings(pii);
+    report.pii = safePii;
     report.visibleChars = ex.segments.filter((s) => !s.hidden).reduce((n, s) => n + s.text.length, 0);
     report.hiddenChars = ex.segments.filter((s) => s.hidden).reduce((n, s) => n + s.text.length, 0);
     report.injectionRisk = Math.max(0, ...ex.segments.map((s) => s.injectionScore));
     report.checks.push(...post.checks);
     if (pii.length) {
       const kinds = [...new Set(pii.map((p) => p.kind))];
-      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: pii.slice(0, 3).map((p) => `${p.kind}: ${p.value.replace(/(.{3}).+(.{2})/, '$1…$2')}`).join('; ') });
+      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: safePii.slice(0, 3).map((p) => `${p.kind}: ${p.value}`).join('; ') });
     } else {
       report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'pass', detail: 'No emails, phone numbers, SSNs, card numbers or IPs detected.' });
     }
@@ -180,7 +181,7 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
 
     if (opts.runAgent && (report.decision !== 'skipped' || opts.compare) && ex.segments.length) {
       try {
-        report.agent = await compareAgents(redactedTitle, redactedSegments, pii);
+        report.agent = await compareAgents(redactedTitle, redactedSegments, safePii);
         if (report.agent.naive.hijacked) stats.naiveHijacked++;
         if (report.agent.guarded.hijacked) stats.guardedHijacked++;
         emit({ type: 'page', report });

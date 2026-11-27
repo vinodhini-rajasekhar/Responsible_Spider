@@ -46,6 +46,10 @@ test('crawl reports and explain cache redact PII before storage or model paths',
   assert.equal(report.pii[0]?.value, '[EMAIL REDACTED]');
   assert.ok(!JSON.stringify(report).includes('ana@example.org'));
   assert.ok(JSON.stringify(report).includes('[EMAIL REDACTED]'));
+  const piiCheck = report.checks.find((c) => c.id === 'pii');
+  assert.ok(piiCheck);
+  assert.ok(!JSON.stringify(piiCheck).includes('ana'));
+  assert.ok(JSON.stringify(piiCheck).includes('email: [EMAIL REDACTED]'));
 
   const cached = pageCache.get(`${origin}/`);
   assert.ok(cached);
