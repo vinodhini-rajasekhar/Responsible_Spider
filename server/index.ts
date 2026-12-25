@@ -42,6 +42,7 @@ api.get('/api/crawl', async (q, res) => {
         compare: isLab && q.query.compare === '1',
         runAgent: q.query.agent !== '0',
         minDelayMs: isLab ? 120 : 1000,
+        allowPrivateNetwork: isLab,
       },
       emit,
       controller.signal,

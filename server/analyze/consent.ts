@@ -1,5 +1,6 @@
 import robotsParser from 'robots-parser';
 import type { BotPolicy, Check, SitePolicy } from '../../shared/types.ts';
+import { guardedFetch, type NetworkGuardOptions } from '../net.ts';
 import type { Extraction } from './extract.ts';
 
 export const USER_AGENT = 'ResponsibleSpider/1.0 (+research crawler; honours robots.txt, noai, TDMRep, ai.txt)';
@@ -31,20 +32,20 @@ export interface SiteContext {
   tdmRules: { location: string; reservation: number; policy?: string }[];
 }
 
-async function fetchText(url: string, timeoutMs = 8000): Promise<{ status: number; text: string } | null> {
+async function fetchText(url: string, opts: NetworkGuardOptions, timeoutMs = 8000): Promise<{ status: number; text: string } | null> {
   try {
-    const res = await fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
+    const res = await guardedFetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(timeoutMs) }, opts);
     return { status: res.status, text: res.ok ? await res.text() : '' };
   } catch {
     return null;
   }
 }
 
-export async function loadSite(origin: string): Promise<SiteContext> {
+export async function loadSite(origin: string, opts: NetworkGuardOptions = {}): Promise<SiteContext> {
   const [robotsRes, aiRes, tdmRes] = await Promise.all([
-    fetchText(`${origin}/robots.txt`),
-    fetchText(`${origin}/ai.txt`),
-    fetchText(`${origin}/.well-known/tdmrep.json`),
+    fetchText(`${origin}/robots.txt`, opts),
+    fetchText(`${origin}/ai.txt`, opts),
+    fetchText(`${origin}/.well-known/tdmrep.json`, opts),
   ]);
   const robotsText = robotsRes?.status === 200 ? robotsRes.text.slice(0, 200_000) : '';
   const robots = robotsParser(`${origin}/robots.txt`, robotsText);
