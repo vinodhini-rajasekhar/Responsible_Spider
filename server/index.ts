@@ -57,7 +57,7 @@ api.post('/api/explain', async (q, res) => {
   const cached = pageCache.get(String(q.body?.url ?? ''));
   if (!cached) return void res.status(404).json({ error: 'Page not in cache; crawl it first.' });
   try {
-    res.json(await ablate(cached.title, cached.segments));
+    res.json(await ablate(cached.title, cached.segments, cached.pii));
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

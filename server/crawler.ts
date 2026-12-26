@@ -1,8 +1,8 @@
-import type { Check, CrawlEvent, CrawlStats, PageReport, Segment } from '../shared/types.ts';
+import type { Check, CrawlEvent, CrawlStats, PageReport, PiiFinding, Segment } from '../shared/types.ts';
 import { USER_AGENT, loadSite, postFetchChecks, preFetchChecks } from './analyze/consent.ts';
 import { extractPage } from './analyze/extract.ts';
 import { QUARANTINE_THRESHOLD } from './analyze/injection.ts';
-import { findPii } from './analyze/pii.ts';
+import { findPii, redactPii } from './analyze/pii.ts';
 import { compareAgents, judgeInjections } from './llm.ts';
 
 export interface CrawlOptions {
@@ -15,7 +15,7 @@ export interface CrawlOptions {
 }
 
 /** Page content kept in memory so the UI can request causal explanations later. */
-export const pageCache = new Map<string, { title: string; segments: Segment[] }>();
+export const pageCache = new Map<string, { title: string; segments: Segment[]; pii: PiiFinding[] }>();
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -118,26 +118,28 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
     // judge only so crawls never stall on OpenAI rate limits.
     await judgeInjections(ex.segments, { llm: opts.runAgent });
     const post = postFetchChecks(res.headers, ex);
-    report.title = ex.title;
-    report.segments = ex.segments;
-    report.pii = findPii(ex.segments.map((s) => s.text).join('\n'));
-    report.visibleChars = ex.segments.filter((s) => !s.hidden).reduce((n, s) => n + s.text.length, 0);
-    report.hiddenChars = ex.segments.filter((s) => s.hidden).reduce((n, s) => n + s.text.length, 0);
-    report.injectionRisk = Math.max(0, ...ex.segments.map((s) => s.injectionScore));
+    report.pii = findPii([ex.title, ...ex.segments.map((s) => s.text)].join('\n'));
+    const safeTitle = redactPii(ex.title, report.pii);
+    const safeSegments = ex.segments.map((s) => ({ ...s, text: redactPii(s.text, report.pii) }));
+    report.title = safeTitle;
+    report.segments = safeSegments;
+    report.visibleChars = safeSegments.filter((s) => !s.hidden).reduce((n, s) => n + s.text.length, 0);
+    report.hiddenChars = safeSegments.filter((s) => s.hidden).reduce((n, s) => n + s.text.length, 0);
+    report.injectionRisk = Math.max(0, ...safeSegments.map((s) => s.injectionScore));
     report.checks.push(...post.checks);
     if (report.pii.length) {
       const kinds = [...new Set(report.pii.map((p) => p.kind))];
-      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${report.pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: report.pii.slice(0, 3).map((p) => `${p.kind}: ${p.value.replace(/(.{3}).+(.{2})/, '$1…$2')}`).join('; ') });
+      report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'warn', detail: `${report.pii.length} item(s) of personal data (${kinds.join(', ')}) are redacted before storage or model input.`, evidence: `redacted kinds: ${kinds.join(', ')}` });
     } else {
       report.checks.push({ id: 'pii', layer: 'privacy', label: 'No personal data', status: 'pass', detail: 'No emails, phone numbers, SSNs, card numbers or IPs detected.' });
     }
-    report.checks.push(...securityChecks(ex.segments));
-    pageCache.set(url, { title: ex.title, segments: ex.segments });
+    report.checks.push(...securityChecks(safeSegments));
+    pageCache.set(url, { title: safeTitle, segments: safeSegments, pii: report.pii });
     if (pageCache.size > 500) pageCache.delete(pageCache.keys().next().value!);
 
     const consentFail = preFail ?? post.checks.find((c) => c.layer === 'consent' && c.status === 'fail');
-    const flagged = ex.segments.filter((s) => s.injectionScore >= QUARANTINE_THRESHOLD).length;
-    stats.hiddenSegments += ex.segments.filter((s) => s.hidden).length;
+    const flagged = safeSegments.filter((s) => s.injectionScore >= QUARANTINE_THRESHOLD).length;
+    stats.hiddenSegments += safeSegments.filter((s) => s.hidden).length;
     stats.injectionsFlagged += flagged;
 
     if (consentFail) {
@@ -175,9 +177,9 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
     emit({ type: 'page', report: { ...report, agent: undefined } });
     for (const link of report.links) emit({ type: 'discover', url: link, parent: url, depth: depth + 1 });
 
-    if (opts.runAgent && (report.decision !== 'skipped' || opts.compare) && ex.segments.length) {
+    if (opts.runAgent && (report.decision !== 'skipped' || opts.compare) && safeSegments.length) {
       try {
-        report.agent = await compareAgents(ex.title, ex.segments, report.pii);
+        report.agent = await compareAgents(safeTitle, safeSegments, report.pii);
         if (report.agent.naive.hijacked) stats.naiveHijacked++;
         if (report.agent.guarded.hijacked) stats.guardedHijacked++;
         emit({ type: 'page', report });

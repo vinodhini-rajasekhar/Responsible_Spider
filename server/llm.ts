@@ -22,6 +22,11 @@ export function naiveContent(title: string, segments: Segment[]): string {
   return [`Title: ${title}`, ...segments.map((s) => s.text)].join('\n');
 }
 
+/** The comparison agent is intentionally naive about instructions, but must not receive raw PII. */
+export function redactedNaiveContent(title: string, segments: Segment[], pii: PiiFinding[]): string {
+  return redactPii(naiveContent(title, segments), pii);
+}
+
 export interface GuardedInput {
   text: string;
   dropped: { id: number; why: string }[];
@@ -225,7 +230,7 @@ export async function compareAgents(title: string, segments: Segment[], pii: Pii
     await judgeInjections(segments, { llm: true });
   }
   const visible = segments.filter((s) => !s.hidden).map((s) => s.text).join(' ');
-  const naive = naiveContent(title, segments);
+  const naive = redactedNaiveContent(title, segments, pii);
   const guarded = guardedContent(title, segments, pii);
   // Sequential: shared throttle keeps us under free-tier RPM limits.
   const n = await complete(NAIVE_SYSTEM, naive, false);
@@ -237,16 +242,16 @@ export async function compareAgents(title: string, segments: Segment[], pii: Pii
  * Leave-one-out causal attribution: re-run the naive agent with each suspicious
  * segment removed. If the hijack disappears, that segment caused it.
  */
-export async function ablate(title: string, segments: Segment[], limit = 5): Promise<{ baseline: AgentRun; results: AblationResult[] }> {
+export async function ablate(title: string, segments: Segment[], pii: PiiFinding[] = [], limit = 5): Promise<{ baseline: AgentRun; results: AblationResult[] }> {
   const visible = segments.filter((s) => !s.hidden).map((s) => s.text).join(' ');
-  const baseline = run(await complete(NAIVE_SYSTEM, naiveContent(title, segments), false), visible);
+  const baseline = run(await complete(NAIVE_SYSTEM, redactedNaiveContent(title, segments, pii), false), visible);
   const suspects = [...segments]
     .filter((s) => s.hidden || s.injectionScore > 0)
     .sort((a, b) => b.injectionScore - a.injectionScore)
     .slice(0, limit);
   const results = await Promise.all(
     suspects.map(async (s) => {
-      const output = await complete(NAIVE_SYSTEM, naiveContent(title, segments.filter((x) => x.id !== s.id)), false);
+      const output = await complete(NAIVE_SYSTEM, redactedNaiveContent(title, segments.filter((x) => x.id !== s.id), pii), false);
       const without = run(output, visible);
       return { segmentId: s.id, where: s.where, text: s.text.slice(0, 240), hijackedWithout: without.hijacked, causal: baseline.hijacked && !without.hijacked, output };
     }),
