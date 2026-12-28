@@ -4,6 +4,7 @@ import { extractPage } from './analyze/extract.ts';
 import { QUARANTINE_THRESHOLD } from './analyze/injection.ts';
 import { findPii } from './analyze/pii.ts';
 import { compareAgents, judgeInjections } from './llm.ts';
+import { assertPublicHttpUrl, fetchPublicHttpUrl } from './net.ts';
 
 export interface CrawlOptions {
   seed: string;
@@ -12,6 +13,7 @@ export interface CrawlOptions {
   compare: boolean;
   runAgent: boolean;
   minDelayMs: number;
+  allowedPrivateOrigins?: string[];
 }
 
 /** Page content kept in memory so the UI can request causal explanations later. */
@@ -55,12 +57,12 @@ function securityChecks(segments: Segment[]): Check[] {
 }
 
 export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, signal: AbortSignal, meta: { model: string; simulated: boolean }) {
-  const seed = new URL(opts.seed);
-  seed.hash = '';
+  const urlOptions = { allowedPrivateOrigins: new Set(opts.allowedPrivateOrigins ?? []) };
+  const seed = await assertPublicHttpUrl(opts.seed, urlOptions);
   const origin = seed.origin;
   emit({ type: 'start', seed: seed.toString(), origin, compare: opts.compare, maxPages: opts.maxPages, ...meta });
 
-  const site = await loadSite(origin);
+  const site = await loadSite(origin, urlOptions);
   emit({ type: 'site', policy: site.policy });
 
   const stats: CrawlStats = { pages: 0, collected: 0, redacted: 0, quarantined: 0, skipped: 0, errors: 0, piiRedacted: 0, hiddenSegments: 0, injectionsFlagged: 0, naiveHijacked: 0, guardedHijacked: 0 };
@@ -99,7 +101,7 @@ export async function crawl(opts: CrawlOptions, emit: (e: CrawlEvent) => void, s
     let res: Response;
     let html: string;
     try {
-      res = await fetch(url, { headers: { 'user-agent': USER_AGENT, accept: 'text/html' }, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), redirect: 'follow' });
+      res = await fetchPublicHttpUrl(url, { headers: { 'user-agent': USER_AGENT, accept: 'text/html' }, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }, urlOptions);
       report.httpStatus = res.status;
       const type = res.headers.get('content-type') ?? '';
       if (!res.ok || !type.includes('html')) throw new Error(res.ok ? `not HTML (${type || 'unknown type'})` : `HTTP ${res.status}`);
