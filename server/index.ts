@@ -6,10 +6,12 @@ import type { AppConfig, CrawlEvent } from '../shared/types.ts';
 import { crawl, pageCache } from './crawler.ts';
 import { labRouter } from './lab/site.ts';
 import { MODEL, SIMULATED, ablate } from './llm.ts';
+import { assertFetchAllowed, BlockedNetworkError } from './net.ts';
 
 const API_PORT = Number(process.env.API_PORT ?? 5319);
 const LAB_PORT = Number(process.env.LAB_PORT ?? 5320);
 const LAB_ORIGIN = process.env.LAB_ORIGIN ?? `http://127.0.0.1:${LAB_PORT}`;
+const allowedPrivateOrigins = new Set([new URL(LAB_ORIGIN).origin]);
 const RESULTS = fileURLToPath(new URL('../bench/results/latest.json', import.meta.url));
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
 
@@ -29,6 +31,12 @@ api.get('/api/crawl', async (q, res) => {
   } catch {
     return void res.status(400).json({ error: 'Seed must be an http(s) URL.' });
   }
+  try {
+    await assertFetchAllowed(seed, { allowedPrivateOrigins });
+  } catch (err) {
+    const message = err instanceof BlockedNetworkError ? err.message : 'Seed URL could not be validated.';
+    return void res.status(400).json({ error: message });
+  }
   const isLab = seed.origin === new URL(LAB_ORIGIN).origin;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
   const controller = new AbortController();
@@ -42,6 +50,7 @@ api.get('/api/crawl', async (q, res) => {
         compare: isLab && q.query.compare === '1',
         runAgent: q.query.agent !== '0',
         minDelayMs: isLab ? 120 : 1000,
+        allowedPrivateOrigins,
       },
       emit,
       controller.signal,
