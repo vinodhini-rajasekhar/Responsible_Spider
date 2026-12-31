@@ -22,7 +22,7 @@ before(async () => {
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  site = await loadSite(origin);
+  site = await loadSite(origin, { allowOrigins: [origin] });
 });
 
 after(() => server.close());

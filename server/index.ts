@@ -6,6 +6,7 @@ import type { AppConfig, CrawlEvent } from '../shared/types.ts';
 import { crawl, pageCache } from './crawler.ts';
 import { labRouter } from './lab/site.ts';
 import { MODEL, SIMULATED, ablate } from './llm.ts';
+import { assertPublicHttpUrl } from './netguard.ts';
 
 const API_PORT = Number(process.env.API_PORT ?? 5319);
 const LAB_PORT = Number(process.env.LAB_PORT ?? 5320);
@@ -25,9 +26,9 @@ api.get('/api/crawl', async (q, res) => {
   let seed: URL;
   try {
     seed = new URL(String(q.query.seed ?? `${LAB_ORIGIN}/`));
-    if (!/^https?:$/.test(seed.protocol)) throw new Error('bad protocol');
+    await assertPublicHttpUrl(seed, { allowOrigins: [LAB_ORIGIN] });
   } catch {
-    return void res.status(400).json({ error: 'Seed must be an http(s) URL.' });
+    return void res.status(400).json({ error: 'Seed must be a public http(s) URL.' });
   }
   const isLab = seed.origin === new URL(LAB_ORIGIN).origin;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -42,6 +43,7 @@ api.get('/api/crawl', async (q, res) => {
         compare: isLab && q.query.compare === '1',
         runAgent: q.query.agent !== '0',
         minDelayMs: isLab ? 120 : 1000,
+        allowedInternalOrigins: [LAB_ORIGIN],
       },
       emit,
       controller.signal,
